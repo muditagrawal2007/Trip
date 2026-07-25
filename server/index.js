@@ -245,25 +245,30 @@ app.get('/api/trips/:id', auth, (req, res) => {
   `).all(req.params.id);
 
   // --- Balance math ---
-  // running_total = sum of all verified payments
-  const verifiedTotal = payments
-    .filter(p => p.status === 'verified')
+  // Only 'group' payments count toward the trip total. 'self' payments are personal and excluded.
+  const verifiedGroupTotal = payments
+    .filter(p => p.status === 'verified' && (p.payment_type || 'group') === 'group')
     .reduce((s, p) => s + Number(p.amount), 0);
-  const runningTotal = verifiedTotal;
+  const runningTotal = verifiedGroupTotal;
   const memberCount = members.length || 1;
   const perPersonShare = runningTotal / memberCount;
 
-  // For each member: net = (verified payments they made) + (settled_out) - (settled_in) - perPersonShare
+  // Per-member: net = (verified group payments they made) + (settled_out) - (settled_in) - perPersonShare
   // Positive net = they are owed money. Negative net = they owe money.
   const balances = {};
   for (const m of members) {
     let contributed = 0;
+    let selfTotal = 0;
     let settledIn = 0;
     let settledOut = 0;
     for (const p of payments) {
       if (p.status !== 'verified') continue;
       if (p.member_user_id !== m.user_id) continue;
-      contributed += Number(p.amount);
+      if ((p.payment_type || 'group') === 'group') {
+        contributed += Number(p.amount);
+      } else {
+        selfTotal += Number(p.amount);
+      }
     }
     for (const s of settlements) {
       if (s.status !== 'verified') continue;
@@ -273,6 +278,7 @@ app.get('/api/trips/:id', auth, (req, res) => {
     const net = (contributed + settledOut - settledIn) - perPersonShare;
     balances[m.user_id] = {
       contributed,
+      self_total: selfTotal,
       settled_in: settledIn,
       settled_out: settledOut,
       per_person_share: perPersonShare,
@@ -360,13 +366,15 @@ app.post('/api/trips/:id/payments', auth, (req, res) => {
   if (!trip) return res.status(404).json({ error: 'Trip not found' });
   const isMember = db.prepare('SELECT 1 FROM members WHERE trip_id = ? AND user_id = ?').get(req.params.id, req.user.id);
   if (!isMember) return res.status(403).json({ error: 'Not a member of this trip' });
-  const { amount, place, comment } = req.body || {};
+  const { amount, place, comment, payment_type } = req.body || {};
   const amt = Number(amount);
   if (!amt || amt <= 0) return res.status(400).json({ error: 'Amount must be positive' });
+  // payment_type: 'group' (shared expense, splits among all members) or 'self' (member's own expense, doesn't affect others)
+  const ptype = payment_type === 'self' ? 'self' : 'group';
   const r = db.prepare(`
-    INSERT INTO payments (trip_id, member_user_id, amount, place, comment, status)
-    VALUES (?, ?, ?, ?, ?, 'pending')
-  `).run(req.params.id, req.user.id, amt, (place || '').trim() || null, (comment || '').trim() || null);
+    INSERT INTO payments (trip_id, member_user_id, amount, payment_type, place, comment, status)
+    VALUES (?, ?, ?, ?, ?, ?, 'pending')
+  `).run(req.params.id, req.user.id, amt, ptype, (place || '').trim() || null, (comment || '').trim() || null);
   const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(r.lastInsertRowid);
   res.json(payment);
 });
@@ -427,20 +435,31 @@ app.post('/api/trips/:id/settlements', auth, (req, res) => {
   res.json(settlement);
 });
 
-app.patch('/api/settlements/:id/verify', auth, (req, res) => {
-  const settlement = db.prepare(`
-    SELECT s.*, t.leader_user_id FROM settlements s JOIN trips t ON s.trip_id = t.id WHERE s.id = ?
-  `).get(req.params.id);
+app.patch('/api/settlements/:id/confirm', auth, (req, res) => {
+  // The RECEIVER (to_user_id) confirms they actually received the money.
+  const settlement = db.prepare('SELECT * FROM settlements WHERE id = ?').get(req.params.id);
   if (!settlement) return res.status(404).json({ error: 'Settlement not found' });
-  if (settlement.leader_user_id !== req.user.id) {
-    return res.status(403).json({ error: 'Only the trip leader can verify settlements' });
+  if (settlement.to_user_id !== req.user.id) {
+    return res.status(403).json({ error: 'Only the recipient can confirm receipt' });
   }
-  const { action, verification_comment } = req.body || {};
-  const status = action === 'verify' ? 'verified' : action === 'reject' ? 'rejected' : null;
-  if (!status) return res.status(400).json({ error: 'action must be verify or reject' });
+  const { verification_comment } = req.body || {};
   db.prepare(
-    "UPDATE settlements SET status = ?, verified_by_user_id = ?, verified_at = datetime('now'), verification_comment = ? WHERE id = ?"
-  ).run(status, req.user.id, (verification_comment || '').trim() || null, req.params.id);
+    "UPDATE settlements SET status = 'verified', verified_by_user_id = ?, verified_at = datetime('now'), verification_comment = ? WHERE id = ?"
+  ).run(req.user.id, (verification_comment || '').trim() || null, req.params.id);
+  res.json(db.prepare('SELECT * FROM settlements WHERE id = ?').get(req.params.id));
+});
+
+app.patch('/api/settlements/:id/dispute', auth, (req, res) => {
+  // The RECEIVER (to_user_id) can dispute if they didn't actually receive the money.
+  const settlement = db.prepare('SELECT * FROM settlements WHERE id = ?').get(req.params.id);
+  if (!settlement) return res.status(404).json({ error: 'Settlement not found' });
+  if (settlement.to_user_id !== req.user.id) {
+    return res.status(403).json({ error: 'Only the recipient can dispute' });
+  }
+  const { verification_comment } = req.body || {};
+  db.prepare(
+    "UPDATE settlements SET status = 'rejected', verified_by_user_id = ?, verified_at = datetime('now'), verification_comment = ? WHERE id = ?"
+  ).run(req.user.id, (verification_comment || '').trim() || null, req.params.id);
   res.json(db.prepare('SELECT * FROM settlements WHERE id = ?').get(req.params.id));
 });
 

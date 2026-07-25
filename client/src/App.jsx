@@ -217,7 +217,7 @@ function CreateTrip({ onClose, onCreate }) {
       <form id="trip-form" onSubmit={submit}>
         {err && <div className="shout shout-error">{err}</div>}
         <div className="shout shout-info">
-          You will be the <strong>leader</strong>. Any member can log a payment for the group; the leader verifies them.
+          You will be the <strong>leader</strong>. Any member can log a group expense (split equally) or a personal expense (their own only).
         </div>
         <div className="field">
           <label className="label">Trip Name</label>
@@ -276,7 +276,7 @@ function TripDetail({ tripId, user, onBack }) {
   const [trip, setTrip] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
-  const [showPayment, setShowPayment] = useState(false);
+  const [paymentType, setPaymentType] = useState(null); // 'group' | 'self' | null
   const [settleTarget, setSettleTarget] = useState(null);
 
   const load = () => {
@@ -298,24 +298,16 @@ function TripDetail({ tripId, user, onBack }) {
     }
   };
 
-  const handleSettlementVerify = async (settlement, action) => {
-    if (!isLeader) return;
-    const verification_comment = window.prompt(action === 'verify' ? 'Verification note (optional):' : 'Rejection reason:', '') || '';
-    try {
-      await api.verifySettlement(settlement.id, { action, verification_comment });
-      load();
-    } catch (e) {
-      alert(e.message);
-    }
-  };
-
   if (loading) return <div className="empty">Loading trip…</div>;
   if (!trip) return <div className="shout shout-error">{err || 'Trip not found'}</div>;
 
   const verifiedPayments = (trip.payments || []).filter(p => p.status === 'verified');
-  const totalPaid = verifiedPayments.reduce((s, p) => s + Number(p.amount), 0);
+  const groupPayments = verifiedPayments.filter(p => (p.payment_type || 'group') === 'group');
+  const selfPayments = verifiedPayments.filter(p => p.payment_type === 'self');
+  const totalGroupPaid = groupPayments.reduce((s, p) => s + Number(p.amount), 0);
+  const totalSelfPaid = selfPayments.reduce((s, p) => s + Number(p.amount), 0);
   const totalPending = (trip.payments || []).filter(p => p.status === 'pending').reduce((s, p) => s + Number(p.amount), 0);
-  const perPerson = trip.per_person_share ?? (totalPaid / (trip.members.length || 1));
+  const perPerson = trip.per_person_share ?? (totalGroupPaid / (trip.members.length || 1));
   const balances = trip.balances || {};
   const myBalance = balances[user.id];
 
@@ -338,16 +330,16 @@ function TripDetail({ tripId, user, onBack }) {
 
       <div className="summary">
         <div className="summary-item">
-          <div className="summary-label">Total Paid</div>
-          <div className="summary-value"><Money n={totalPaid} /></div>
+          <div className="summary-label">Group Total</div>
+          <div className="summary-value"><Money n={totalGroupPaid} /></div>
         </div>
         <div className="summary-item">
           <div className="summary-label">Per Person</div>
           <div className="summary-value"><Money n={perPerson} /></div>
         </div>
         <div className="summary-item">
-          <div className="summary-label">Members</div>
-          <div className="summary-value">{trip.members.length}</div>
+          <div className="summary-label">Personal Spend</div>
+          <div className="summary-value" style={{ fontSize: 16 }}><Money n={totalSelfPaid} /></div>
         </div>
         <div className="summary-item">
           <div className="summary-label">Pending</div>
@@ -366,17 +358,17 @@ function TripDetail({ tripId, user, onBack }) {
           <div className="summary-label" style={{ marginBottom: 6 }}>Your Balance</div>
           {myBalance.net < -0.5 && (
             <div>
-              You owe <strong><Money n={Math.abs(myBalance.net)} /></strong>.
+              You are due to pay <strong><Money n={Math.abs(myBalance.net)} /></strong>.
               <div className="trip-meta" style={{ fontSize: 12, marginTop: 4 }}>
-                Click a member below who is owed — pay them directly to settle.
+                Click a member below who is due — pay them directly.
               </div>
             </div>
           )}
           {myBalance.net > 0.5 && (
             <div>
-              You are owed <strong style={{ color: 'var(--green)' }}><Money n={myBalance.net} /></strong>.
+              You are due to receive <strong style={{ color: 'var(--green)' }}><Money n={myBalance.net} /></strong>.
               <div className="trip-meta" style={{ fontSize: 12, marginTop: 4 }}>
-                Members who owe can click your name to pay you.
+                Members who owe can click your name to pay. Confirm "Received" after they pay.
               </div>
             </div>
           )}
@@ -384,35 +376,32 @@ function TripDetail({ tripId, user, onBack }) {
         </div>
       )}
 
-      {/* Suggested settlements */}
+      {/* Per-pair breakdown — who owes whom specifically */}
       {(trip.settlement_suggestions || []).length > 0 && (
         <div className="settlement-suggestions" style={{
-          border: '1px solid var(--border)',
-          borderRadius: 10,
-          padding: 14,
-          marginBottom: 16,
-          background: '#f9fafb',
+          border: '1px solid var(--border)', borderRadius: 10, padding: 14,
+          marginBottom: 16, background: '#f9fafb',
         }}>
-          <div className="summary-label" style={{ marginBottom: 10 }}>Who owes whom</div>
+          <div className="summary-label" style={{ marginBottom: 10 }}>Breakdown — who owes whom</div>
           {(trip.settlement_suggestions || []).map((s, i) => {
             const isMyAction = s.from_user_id === user.id;
             return (
               <div key={i} style={{
-                display: 'flex', alignItems: 'center', gap: 10,
+                display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
                 padding: '8px 10px', background: '#fff', border: '1px solid var(--border)',
                 borderRadius: 8, marginBottom: 6,
               }}>
                 <span style={{ fontWeight: 600 }}>{s.from_name}</span>
-                <span style={{ color: 'var(--muted)' }}>pays</span>
+                <span style={{ color: 'var(--muted)' }}>is due to pay</span>
                 <strong style={{ color: 'var(--green)' }}><Money n={s.amount} /></strong>
-                <span style={{ color: 'var(--muted)' }}>→</span>
+                <span style={{ color: 'var(--muted)' }}>to</span>
                 <span style={{ fontWeight: 600 }}>{s.to_name}</span>
                 {isMyAction && (
                   <button
                     className="btn btn-sm"
                     style={{ marginLeft: 'auto', flex: 'none' }}
                     onClick={() => setSettleTarget(trip.members.find(x => x.user_id === s.to_user_id))}
-                  >Settle Now</button>
+                  >Pay {s.to_name}</button>
                 )}
               </div>
             );
@@ -425,7 +414,7 @@ function TripDetail({ tripId, user, onBack }) {
       </div>
       <div className="member-list">
         {trip.members.map(m => {
-          const b = balances[m.user_id] || { net: 0, contributed: 0, settled_in: 0, settled_out: 0, per_person_share: perPerson };
+          const b = balances[m.user_id] || { net: 0, contributed: 0, self_total: 0, settled_in: 0, settled_out: 0, per_person_share: perPerson };
           const isYou = m.user_id === user.id;
           const canBePaid = !isYou && b.net > 0.5 && myBalance && myBalance.net < -0.5;
           return (
@@ -444,15 +433,20 @@ function TripDetail({ tripId, user, onBack }) {
                     {isYou && <span className="leader-badge" style={{ background: '#dbeafe', color: '#1e3a8a' }}>YOU</span>}
                   </div>
                   <div className="member-payments">{m.mobile}</div>
+                  {b.self_total > 0 && (
+                    <div className="member-payments" style={{ fontSize: 11, marginTop: 2 }}>
+                      Personal: <Money n={b.self_total} />
+                    </div>
+                  )}
                 </div>
               </div>
-              <div style={{ textAlign: 'right', flex: 'none', minWidth: 110 }}>
+              <div style={{ textAlign: 'right', flex: 'none', minWidth: 140 }}>
                 <div style={{
-                  fontSize: 15, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
+                  fontSize: 14, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
                   color: b.net < -0.5 ? 'var(--red)' : b.net > 0.5 ? 'var(--green)' : 'var(--muted)',
                 }}>
-                  {b.net < -0.5 && `owes ${formatMoney(Math.abs(b.net))}`}
-                  {b.net > 0.5 && `+${formatMoney(b.net)} owed`}
+                  {b.net < -0.5 && `due to pay ${formatMoney(Math.abs(b.net))}`}
+                  {b.net > 0.5 && `due to receive ${formatMoney(b.net)}`}
                   {Math.abs(b.net) <= 0.5 && 'settled'}
                 </div>
                 {canBePaid && (
@@ -467,11 +461,9 @@ function TripDetail({ tripId, user, onBack }) {
       </div>
 
       {/* Settlements */}
-      <div className="section-header">
-        <h2>Settlements</h2>
-      </div>
+      <div className="section-header"><h2>Settlements</h2></div>
       {(trip.settlements || []).length === 0 ? (
-        <div className="empty">No peer-to-peer settlements yet. Click on a member who is owed to pay them.</div>
+        <div className="empty">No peer-to-peer payments yet. Click on a member who is due to receive money to pay them.</div>
       ) : (
         <div className="payment-list">
           {(trip.settlements || []).map(s => (
@@ -483,33 +475,47 @@ function TripDetail({ tripId, user, onBack }) {
                   {s.from_user_id === user.id && <span className="leader-badge" style={{ background: '#dbeafe', color: '#1e3a8a' }}>YOU</span>}
                   <span style={{ color: 'var(--muted)' }}>paid</span>
                   <strong>{s.to_name}</strong>
-                  {s.to_user_id === user.id && <span className="leader-badge" style={{ background: '#dcfce7', color: '#14532d' }}>TO YOU</span>}
+                  {s.to_user_id === user.id && <span className="leader-badge" style={{ background: '#fef3c7', color: '#92400e' }}>DUE TO YOU</span>}
                   <span className={`status status-${s.status}`}>{s.status}</span>
                 </div>
                 <div className="payment-amount"><Money n={s.amount} /></div>
                 {s.comment && <div className="payment-comment"><strong>Note:</strong> {s.comment}</div>}
-                {s.verification_comment && (
-                  <div className="payment-comment" style={{ background: '#fef3c7' }}>
-                    <strong>Leader:</strong> {s.verification_comment}
-                  </div>
-                )}
                 {s.verified_at && (
                   <div style={{ marginTop: 6, fontSize: 12, color: 'var(--muted)' }}>
-                    {s.status === 'verified' ? 'Verified' : 'Reviewed'} by {s.verified_by_name} on {new Date(s.verified_at + 'Z').toLocaleString()}
+                    {s.status === 'verified' ? 'Confirmed received' : 'Disputed'} by {s.verified_by_name} on {new Date(s.verified_at + 'Z').toLocaleString()}
                   </div>
                 )}
               </div>
               <div className="payment-actions">
-                {isLeader && s.status === 'pending' && (
+                {/* The RECEIVER confirms or disputes */}
+                {s.to_user_id === user.id && s.status === 'pending' && (
                   <>
-                    <button className="btn btn-success btn-sm" onClick={() => handleSettlementVerify(s, 'verify')}>Verify</button>
-                    <button className="btn btn-danger btn-sm" onClick={() => handleSettlementVerify(s, 'reject')}>Reject</button>
+                    <button
+                      className="btn btn-success btn-sm"
+                      onClick={async () => {
+                        const note = window.prompt('Optional confirmation note:', '') || '';
+                        try { await api.confirmSettlement(s.id, { verification_comment: note }); load(); }
+                        catch (e) { alert(e.message); }
+                      }}
+                    >Confirm Received</button>
+                    <button
+                      className="btn btn-danger btn-sm"
+                      onClick={async () => {
+                        const note = window.prompt('Reason for dispute:', '');
+                        if (!note) return;
+                        try { await api.disputeSettlement(s.id, { verification_comment: note }); load(); }
+                        catch (e) { alert(e.message); }
+                      }}
+                    >Dispute</button>
                   </>
                 )}
-                {isLeader && s.status !== 'pending' && (
+                {s.to_user_id === user.id && s.status !== 'pending' && (
                   <span style={{ fontSize: 12, color: 'var(--muted)' }}>Locked</span>
                 )}
-                {(s.from_user_id === user.id || s.to_user_id === user.id || isLeader) && (
+                {s.to_user_id !== user.id && s.status === 'pending' && (
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>Awaiting {s.to_name}</span>
+                )}
+                {(s.from_user_id === user.id || s.to_user_id === user.id) && (
                   <button
                     className="btn-ghost"
                     onClick={async () => {
@@ -528,69 +534,79 @@ function TripDetail({ tripId, user, onBack }) {
       {/* Payments */}
       <div className="section-header">
         <h2>Payments</h2>
-        <button className="btn" onClick={() => setShowPayment(true)}>+ Add Payment</button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary" onClick={() => setPaymentType('group')}>+ Group Payment</button>
+          <button className="btn btn-secondary" onClick={() => setPaymentType('self')}>+ Self Payment</button>
+        </div>
       </div>
 
       <div className="payment-list">
         {(trip.payments || []).length === 0 && (
-          <div className="empty">No payments yet. Click "+ Add Payment" to log an expense.</div>
+          <div className="empty">No payments yet. Click "+ Group Payment" for shared expenses, or "+ Self Payment" for personal ones.</div>
         )}
-        {(trip.payments || []).map(p => (
-          <div key={p.id} className="payment-row">
-            <div>
-              <div className="payment-meta">
-                <Avatar name={p.member_name} />
-                <strong>{p.member_name}</strong>
-                {p.member_user_id === user.id && <span className="leader-badge" style={{ background: '#dbeafe', color: '#1e3a8a' }}>YOU</span>}
-                <span className={`status status-${p.status}`}>{p.status}</span>
+        {(trip.payments || []).map(p => {
+          const ptype = p.payment_type || 'group';
+          return (
+            <div key={p.id} className="payment-row">
+              <div>
+                <div className="payment-meta">
+                  <Avatar name={p.member_name} />
+                  <strong>{p.member_name}</strong>
+                  {p.member_user_id === user.id && <span className="leader-badge" style={{ background: '#dbeafe', color: '#1e3a8a' }}>YOU</span>}
+                  <span className={`payment-type type-${ptype}`}>
+                    {ptype === 'group' ? 'GROUP' : 'SELF'}
+                  </span>
+                  <span className={`status status-${p.status}`}>{p.status}</span>
+                </div>
+                <div className="payment-amount"><Money n={p.amount} /></div>
+                {p.place && <div className="payment-place">📍 {p.place}</div>}
+                {p.comment && <div className="payment-comment"><strong>Note:</strong> {p.comment}</div>}
+                {p.verification_comment && (
+                  <div className="payment-comment" style={{ background: '#fef3c7' }}>
+                    <strong>Leader:</strong> {p.verification_comment}
+                  </div>
+                )}
+                {p.verified_at && (
+                  <div style={{ marginTop: 6, fontSize: 12, color: 'var(--muted)' }}>
+                    {p.status === 'verified' ? 'Verified' : 'Reviewed'} by {p.verified_by_name} on {new Date(p.verified_at + 'Z').toLocaleString()}
+                  </div>
+                )}
               </div>
-              <div className="payment-amount"><Money n={p.amount} /></div>
-              {p.place && <div className="payment-place">📍 {p.place}</div>}
-              {p.comment && <div className="payment-comment"><strong>Note:</strong> {p.comment}</div>}
-              {p.verification_comment && (
-                <div className="payment-comment" style={{ background: '#fef3c7' }}>
-                  <strong>Leader:</strong> {p.verification_comment}
-                </div>
-              )}
-              {p.verified_at && (
-                <div style={{ marginTop: 6, fontSize: 12, color: 'var(--muted)' }}>
-                  {p.status === 'verified' ? 'Verified' : 'Reviewed'} by {p.verified_by_name} on {new Date(p.verified_at + 'Z').toLocaleString()}
-                </div>
-              )}
+              <div className="payment-actions">
+                {isLeader && p.status === 'pending' && (
+                  <>
+                    <button className="btn btn-success btn-sm" onClick={() => handleVerify(p, 'verify')}>Verify</button>
+                    <button className="btn btn-danger btn-sm" onClick={() => handleVerify(p, 'reject')}>Reject</button>
+                  </>
+                )}
+                {isLeader && p.status !== 'pending' && (
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>Locked</span>
+                )}
+                {!isLeader && p.status === 'pending' && (
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>Awaiting leader</span>
+                )}
+                {(p.member_user_id === user.id || isLeader) && (
+                  <button
+                    className="btn-ghost"
+                    onClick={async () => {
+                      if (!confirm('Delete this payment?')) return;
+                      await api.deletePayment(p.id);
+                      load();
+                    }}
+                  >Delete</button>
+                )}
+              </div>
             </div>
-            <div className="payment-actions">
-              {isLeader && p.status === 'pending' && (
-                <>
-                  <button className="btn btn-success btn-sm" onClick={() => handleVerify(p, 'verify')}>Verify</button>
-                  <button className="btn btn-danger btn-sm" onClick={() => handleVerify(p, 'reject')}>Reject</button>
-                </>
-              )}
-              {isLeader && p.status !== 'pending' && (
-                <span style={{ fontSize: 12, color: 'var(--muted)' }}>Locked</span>
-              )}
-              {!isLeader && p.status === 'pending' && (
-                <span style={{ fontSize: 12, color: 'var(--muted)' }}>Awaiting leader</span>
-              )}
-              {(p.member_user_id === user.id || isLeader) && (
-                <button
-                  className="btn-ghost"
-                  onClick={async () => {
-                    if (!confirm('Delete this payment?')) return;
-                    await api.deletePayment(p.id);
-                    load();
-                  }}
-                >Delete</button>
-              )}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      {showPayment && (
+      {paymentType && (
         <AddPayment
           trip={trip}
-          onClose={() => setShowPayment(false)}
-          onCreated={() => { setShowPayment(false); load(); }}
+          paymentType={paymentType}
+          onClose={() => setPaymentType(null)}
+          onCreated={() => { setPaymentType(null); load(); }}
         />
       )}
       {settleTarget && (
@@ -606,7 +622,8 @@ function TripDetail({ tripId, user, onBack }) {
   );
 }
 
-function AddPayment({ trip, onClose, onCreated }) {
+function AddPayment({ trip, paymentType, onClose, onCreated }) {
+  const isGroup = paymentType === 'group';
   const [amount, setAmount] = useState('');
   const [place, setPlace] = useState('');
   const [comment, setComment] = useState('');
@@ -622,6 +639,7 @@ function AddPayment({ trip, onClose, onCreated }) {
     try {
       await api.addPayment(trip.id, {
         amount: amt,
+        payment_type: paymentType,
         place: place.trim() || null,
         comment: comment.trim() || null,
       });
@@ -637,7 +655,7 @@ function AddPayment({ trip, onClose, onCreated }) {
     <Modal
       open
       onClose={onClose}
-      title="Add Payment"
+      title={isGroup ? 'Add Group Payment' : 'Add Self Payment'}
       actions={
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
@@ -647,6 +665,13 @@ function AddPayment({ trip, onClose, onCreated }) {
     >
       <form id="pay-form" onSubmit={submit}>
         {err && <div className="shout shout-error">{err}</div>}
+        <div className="shout shout-info">
+          {isGroup ? (
+            <>A <strong>group payment</strong> is shared by everyone — the amount is added to the trip total and split equally. The leader will verify it.</>
+          ) : (
+            <>A <strong>self payment</strong> is your personal expense — it doesn't affect anyone else's balance. The leader will verify it.</>
+          )}
+        </div>
         <div className="field">
           <label className="label">Amount (₹)</label>
           <input className="input" type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} autoFocus />
@@ -658,9 +683,6 @@ function AddPayment({ trip, onClose, onCreated }) {
         <div className="field">
           <label className="label">Comment <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(optional)</span></label>
           <textarea className="textarea" value={comment} onChange={e => setComment(e.target.value)} placeholder="What does this cover?" />
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-          Awaiting leader verification.
         </div>
       </form>
     </Modal>
@@ -701,18 +723,18 @@ function AddSettlement({ trip, target, myBalance, onClose, onCreated }) {
     <Modal
       open
       onClose={onClose}
-      title={`Settle with ${target.name}`}
+      title={`Pay ${target.name}`}
       actions={
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
-          <button form="settle-form" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Submit Settlement'}</button>
+          <button form="settle-form" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Submit Payment'}</button>
         </>
       }
     >
       <form id="settle-form" onSubmit={submit}>
         {err && <div className="shout shout-error">{err}</div>}
         <div className="shout shout-info">
-          Paying <strong>{target.name}</strong> directly. Both your balances will be adjusted once the leader verifies.
+          Paying <strong>{target.name}</strong> directly. They will confirm once they receive the money.
         </div>
         <div className="field">
           <label className="label">Amount to pay {target.name} (₹)</label>

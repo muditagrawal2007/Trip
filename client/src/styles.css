@@ -403,6 +403,26 @@ body {
   color: #7f1d1d;
 }
 
+.payment-type {
+  display: inline-block;
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.type-group {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.type-self {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
 /* Shouts */
 .shout {
   padding: 12px 14px;

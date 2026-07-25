@@ -60,6 +60,7 @@ export const api = {
   verifyPayment: (id, data) => http(API_BASE, 'PATCH', `/payments/${id}/verify`, data),
   deletePayment: (id) => http(API_BASE, 'DELETE', `/payments/${id}`),
   addSettlement: (tripId, data) => http(API_BASE, 'POST', `/trips/${tripId}/settlements`, data),
-  verifySettlement: (id, data) => http(API_BASE, 'PATCH', `/settlements/${id}/verify`, data),
+  confirmSettlement: (id, data) => http(API_BASE, 'PATCH', `/settlements/${id}/confirm`, data || {}),
+  disputeSettlement: (id, data) => http(API_BASE, 'PATCH', `/settlements/${id}/dispute`, data || {}),
   deleteSettlement: (id) => http(API_BASE, 'DELETE', `/settlements/${id}`),
 };
